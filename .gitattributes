@@ -1,0 +1,5 @@
+# Бинарные файлы — без преобразования переводов строк
+*.exe binary
+*.dll binary
+*.pyd binary
+*.zip binary
