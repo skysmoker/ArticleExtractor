@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# PyInstaller
+build/
+dist/
+*.spec
+
+# Логи и временные файлы
+*.log
+_tmp/
+
+# Локальные/секретные файлы
+.gh_token
+.env

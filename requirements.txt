@@ -1,0 +1,3 @@
+PyQt6==6.12.1
+trafilatura==2.4.0
+httpx==0.29.0
