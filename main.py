@@ -5,12 +5,33 @@
 
 from __future__ import annotations
 
+import ctypes
+import os
 import sys
 
-from PyQt6.QtGui import QFont
+from PyQt6.QtGui import QFont, QIcon
 from PyQt6.QtWidgets import QApplication
 
+from appinfo import APP_NAME, APP_USER_MODEL_ID, APP_VERSION
 from ui import MainWindow
+
+
+def _resource_path(relative: str) -> str:
+    """Путь к ресурсу с учётом распаковки PyInstaller (``sys._MEIPASS``)."""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, relative)
+
+
+def _set_app_user_model_id() -> None:
+    """Уникальный AppUserModelID, чтобы Windows не группировал окно под Python."""
+    if sys.platform != "win32":
+        return
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            APP_USER_MODEL_ID
+        )
+    except Exception:  # noqa: BLE001
+        pass
 
 APP_STYLESHEET = """
 QWidget {
@@ -63,6 +84,31 @@ QPushButton#accent:disabled { background: #24344d; color: #7d8ba3; border-color:
 QPushButton#accentSecondary {
     border: 1px solid #4a5663;
     background: #23272e;
+}
+
+QCheckBox {
+    color: #cdd3da;
+    background: transparent;
+    spacing: 8px;
+}
+QCheckBox::indicator {
+    width: 16px;
+    height: 16px;
+    border: 1px solid #4a5663;
+    border-radius: 4px;
+    background: #23272e;
+}
+QCheckBox::indicator:hover { border-color: #6cb6ff; }
+QCheckBox::indicator:checked {
+    background: #316dca;
+    border-color: #316dca;
+}
+
+QLabel#copyright {
+    color: #6e7681;
+    font-size: 11px;
+    background: transparent;
+    padding: 2px 2px 0 2px;
 }
 
 QTabWidget::pane {
@@ -168,8 +214,8 @@ def _selftest() -> int:
     sample = (
         "<html><head><title>Self Test Title</title></head><body><article>"
         "<h1>Self Test Title</h1>"
-        "<p>Первый абзац с <b>жирным</b> и <i>курсивом</i> "
-        "и <code>code()</code>.</p>"
+        "<p>Первый абзац с <b>жирным</b> и <i>курсивом</i> и "
+        '<a href="https://example.com/s">ссылкой</a>.</p>'
         "<h2>Подзаголовок</h2>"
         "<ul><li>один</li><li>два</li></ul>"
         "<blockquote>цитата</blockquote>"
@@ -178,11 +224,19 @@ def _selftest() -> int:
     log_path = _log_path("article_extractor_selftest.log")
     try:
         res = extractor.extract_article(sample)
+        no_links = extractor.without_links(res.html)
         checks = {
             "title": res.title == "Self Test Title",
             "html_has_p": "<p>" in res.html,
             "html_has_strong": "<strong>жирным</strong>" in res.html,
-            "html_has_list": "<ul><li>один</li>" in res.html,
+            "html_has_list": "<ul>" in res.html and "<li>один</li>" in res.html,
+            "html_newlines": "\n<h2>" in res.html,
+            "html_has_link": (
+                '<a href="https://example.com/s">ссылкой</a>' in res.html
+            ),
+            "links_strippable": (
+                "example.com" not in no_links and "ссылкой" in no_links
+            ),
             "text_has_quote": "цитата" in res.text,
             "counts_positive": res.char_count > 0 and res.word_count > 0,
         }
@@ -227,10 +281,18 @@ def main() -> int:
         url = sys.argv[idx + 1] if idx + 1 < len(sys.argv) else "https://example.com"
         return _selftest_net(url)
 
+    _set_app_user_model_id()
+
     app = QApplication(sys.argv)
-    app.setApplicationName("Article Extractor")
+    app.setApplicationName(APP_NAME)
+    app.setApplicationVersion(APP_VERSION)
+    app.setOrganizationName("SkySmoker")
     app.setStyle("Fusion")
     app.setStyleSheet(APP_STYLESHEET)
+
+    icon_path = _resource_path("assets/app.ico")
+    if os.path.exists(icon_path):
+        app.setWindowIcon(QIcon(icon_path))
 
     font = QFont()
     font.setFamilies(["Segoe UI", "Inter", "system-ui"])
@@ -238,6 +300,8 @@ def main() -> int:
     app.setFont(font)
 
     window = MainWindow()
+    if os.path.exists(icon_path):
+        window.setWindowIcon(QIcon(icon_path))
     window.show()
     return app.exec()
 

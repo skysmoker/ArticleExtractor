@@ -12,6 +12,7 @@ from PyQt6.QtCore import QThread, Qt, pyqtSignal
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -28,6 +29,7 @@ from PyQt6.QtWidgets import (
 )
 
 import extractor
+from appinfo import APP_VERSION, COPYRIGHT
 
 
 class LoadWorker(QThread):
@@ -63,6 +65,7 @@ class MainWindow(QMainWindow):
 
         self._worker: LoadWorker | None = None
         self._result: extractor.ArticleResult | None = None
+        self._busy = False
 
         self._build_ui()
         self._set_busy(False)
@@ -81,6 +84,7 @@ class MainWindow(QMainWindow):
         root.addLayout(self._build_top_bar())
         root.addWidget(self._build_tabs(), stretch=1)
         root.addLayout(self._build_bottom_bar())
+        root.addWidget(self._build_footer())
 
         self._build_status_bar()
 
@@ -89,6 +93,7 @@ class MainWindow(QMainWindow):
         self.url_input.setPlaceholderText("Вставьте ссылку на статью...")
         self.url_input.setClearButtonEnabled(True)
         self.url_input.returnPressed.connect(self.start_extraction)
+        self.url_input.textChanged.connect(self._update_button_states)
 
         self.paste_button = QPushButton("Вставить")
         self.paste_button.setObjectName("accentSecondary")
@@ -109,8 +114,8 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
 
         self.reader = QTextBrowser()
-        self.reader.setOpenLinks(False)
-        self.reader.setOpenExternalLinks(False)
+        self.reader.setOpenLinks(True)
+        self.reader.setOpenExternalLinks(True)
         self.reader.setObjectName("reader")
         self.tabs.addTab(self.reader, "Чтение")
 
@@ -127,6 +132,11 @@ class MainWindow(QMainWindow):
         return self.tabs
 
     def _build_bottom_bar(self) -> QHBoxLayout:
+        self.links_checkbox = QCheckBox("Сохранять ссылки")
+        self.links_checkbox.setChecked(True)
+        self.links_checkbox.setObjectName("linksCheck")
+        self.links_checkbox.stateChanged.connect(self._on_links_toggled)
+
         self.copy_html_button = QPushButton("Копировать HTML")
         self.copy_html_button.clicked.connect(self.copy_html)
 
@@ -138,11 +148,18 @@ class MainWindow(QMainWindow):
 
         bar = QHBoxLayout()
         bar.setSpacing(10)
+        bar.addWidget(self.links_checkbox)
         bar.addWidget(self.copy_html_button)
         bar.addWidget(self.copy_text_button)
         bar.addWidget(self.save_button)
         bar.addStretch(1)
         return bar
+
+    def _build_footer(self) -> QLabel:
+        footer = QLabel(f"{COPYRIGHT} • v{APP_VERSION}")
+        footer.setObjectName("copyright")
+        footer.setAlignment(Qt.AlignmentFlag.AlignRight)
+        return footer
 
     def _build_status_bar(self) -> None:
         self.status_label = QLabel("Готово")
@@ -191,17 +208,40 @@ class MainWindow(QMainWindow):
 
     def _on_success(self, result: extractor.ArticleResult) -> None:
         self._result = result
-
-        self.reader.setHtml(
-            extractor.reading_html(result.title, result.html, dark=True)
-        )
-        self.html_editor.setPlainText(result.html)
+        self._render_result()
         self.tabs.setCurrentIndex(0)
 
         words = result.word_count
+        links_note = "" if self.links_checkbox.isChecked() else " · без ссылок"
         self._set_status(
             f"Готово · {result.char_count} символов · {words} "
-            f"{_plural(words, 'слово', 'слова', 'слов')}"
+            f"{_plural(words, 'слово', 'слова', 'слов')}{links_note}"
+        )
+
+    def _current_html(self) -> str:
+        """HTML с учётом чекбокса «Сохранять ссылки»."""
+        if self._result is None:
+            return ""
+        if self.links_checkbox.isChecked():
+            return self._result.html
+        return extractor.without_links(self._result.html)
+
+    def _render_result(self) -> None:
+        """Перерисовать обе вкладки из текущего результата."""
+        if self._result is None:
+            return
+        html = self._current_html()
+        self.reader.setHtml(
+            extractor.reading_html(self._result.title, html, dark=True)
+        )
+        self.html_editor.setPlainText(html)
+
+    def _on_links_toggled(self, _state: int) -> None:
+        if self._result is None:
+            return
+        self._render_result()
+        self._set_status(
+            "Ссылки включены" if self.links_checkbox.isChecked() else "Ссылки скрыты"
         )
 
     def _on_error(self, message: str) -> None:
@@ -217,7 +257,7 @@ class MainWindow(QMainWindow):
         if self._result is None:
             self._set_status("Сначала извлеките статью.", error=True)
             return
-        QApplication.clipboard().setText(self._result.html)
+        QApplication.clipboard().setText(self._current_html())
         self._set_status("Скопировано")
 
     def copy_text(self) -> None:
@@ -243,7 +283,7 @@ class MainWindow(QMainWindow):
             return
 
         document = extractor.build_standalone_html(
-            self._result.title, self._result.html
+            self._result.title, self._current_html()
         )
         try:
             Path(path).write_text(document, encoding="utf-8")
@@ -257,14 +297,24 @@ class MainWindow(QMainWindow):
     # --------------------------------------------------------------- state --
 
     def _set_busy(self, busy: bool) -> None:
-        self.extract_button.setEnabled(not busy)
-        self.paste_button.setEnabled(not busy)
+        self._busy = busy
         self.url_input.setEnabled(not busy)
         self.progress.setVisible(busy)
         if busy:
+            self.paste_button.setEnabled(False)
+            self.extract_button.setEnabled(False)
             self.extract_button.setText("Загрузка…")
         else:
             self.extract_button.setText("Извлечь")
+            self._update_button_states()
+
+    def _update_button_states(self) -> None:
+        """Активность кнопок по наличию текста в поле URL (кроме загрузки)."""
+        if self._busy:
+            return
+        has_url = bool(self.url_input.text().strip())
+        self.paste_button.setEnabled(not has_url)
+        self.extract_button.setEnabled(has_url)
 
     def _set_status(self, text: str, *, error: bool = False) -> None:
         self.status_label.setText(text)

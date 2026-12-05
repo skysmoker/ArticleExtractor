@@ -10,6 +10,7 @@ import re
 from dataclasses import dataclass
 from html import escape, unescape
 from html.parser import HTMLParser
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from xml.etree import ElementTree
 
 import httpx
@@ -112,7 +113,7 @@ def _extract_xml(html: str, *, favor_precision: bool) -> str | None:
             html,
             output_format="xml",
             include_formatting=True,
-            include_links=False,
+            include_links=True,
             include_images=False,
             include_tables=False,
             include_comments=False,
@@ -249,8 +250,18 @@ def _inline_tags_for_rend(rend: str | None) -> tuple[str, ...]:
     return tuple(tags)
 
 
-# Теги, внутри которых <code> считается строчным (инлайновым) кодом.
-_INLINE_CONTEXT = {"p", "head", "item", "hi", "quote", "ref", "cell"}
+# Трекер-параметры, которые вырезаются из ссылок.
+_TRACKING_PARAMS = {
+    "fbclid",
+    "gclid",
+    "yclid",
+    "msclkid",
+    "mc_cid",
+    "mc_eid",
+    "igshid",
+}
+
+_ANCHOR_RE = re.compile(r'<a href="[^"]*">(.*?)</a>', flags=re.DOTALL)
 
 
 def _clean_ws(s: str) -> str:
@@ -258,70 +269,134 @@ def _clean_ws(s: str) -> str:
     return "" if not s.strip() else s
 
 
-def _serialize_children(node: ElementTree.Element, parent_tag: str | None = None) -> str:
-    """Рекурсивно сериализовать дочерние узлы элемента в HTML."""
-    parts: list[str] = []
+def _tag_name(node: ElementTree.Element) -> str:
+    """Имя тега без пространства имён."""
+    return node.tag.lower().split("}")[-1]
+
+
+def _safe_href(url: str | None) -> str:
+    """Безопасный http(s)-URL без трекер-параметров (или пустая строка)."""
+    if not url:
+        return ""
+    url = url.strip()
+    if not re.match(r"^https?://", url, flags=re.IGNORECASE):
+        return ""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return ""
+    if not parts.netloc:
+        return ""
+    query = [
+        (key, value)
+        for key, value in parse_qsl(parts.query, keep_blank_values=False)
+        if key.lower() not in _TRACKING_PARAMS
+        and not key.lower().startswith("utm_")
+    ]
+    return urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, urlencode(query, doseq=True), parts.fragment)
+    )
+
+
+def _inline_html(node: ElementTree.Element) -> str:
+    """Сериализовать содержимое узла как строчный HTML (без переносов)."""
+    out = escape(_clean_ws(node.text or ""))
     for child in node:
-        parts.append(_convert_node(child, parent_tag=parent_tag))
-    return "".join(parts)
+        out += _inline_node(child)
+        out += escape(_clean_ws(child.tail or ""))
+    return out
 
 
-def _convert_node(node: ElementTree.Element, parent_tag: str | None = None) -> str:
-    """Преобразовать один узел trafilatura в HTML-строку."""
-    tag = node.tag.lower().split("}")[-1]  # убираем возможное пространство имён
+def _inline_node(node: ElementTree.Element) -> str:
+    """Преобразовать один строчный узел (выделение, ссылка, код, br)."""
+    tag = _tag_name(node)
+    if tag == "hi":
+        inner = _inline_html(node)
+        for open_tag, close_tag in _inline_tags_for_rend(node.get("rend")):
+            inner = f"<{open_tag}>{inner}</{close_tag}>"
+        return inner
+    if tag == "code":
+        return f"<code>{_inline_html(node)}</code>"
+    if tag == "ref":
+        href = _safe_href(node.get("target"))
+        inner = _inline_html(node)
+        if href:
+            return f'<a href="{escape(href, quote=True)}">{inner}</a>'
+        return inner
+    if tag == "lb":
+        return "<br>"
+    return _inline_html(node)
+
+
+def _list_lines(node: ElementTree.Element, depth: int) -> list[str]:
+    """Строки HTML для списка с отступами по уровню вложенности."""
+    list_tag = "ol" if (node.get("rend") or "").startswith(("ol", "ord")) else "ul"
+    indent = "  " * depth
+    lines = [f"{indent}<{list_tag}>"]
+    for child in node:
+        if _tag_name(child) == "item":
+            lines.extend(_item_lines(child, depth + 1))
+        else:
+            lines.extend(_block_lines(child, "list", depth + 1))
+    lines.append(f"{indent}</{list_tag}>")
+    return lines
+
+
+def _item_lines(node: ElementTree.Element, depth: int) -> list[str]:
+    """Строки HTML для пункта списка (с возможными вложенными списками)."""
+    indent = "  " * depth
+    inline_parts = [escape(_clean_ws(node.text or ""))]
+    nested: list[str] = []
+    for child in node:
+        if _tag_name(child) == "list":
+            nested.extend(_list_lines(child, depth + 1))
+        else:
+            inline_parts.append(_inline_node(child))
+        inline_parts.append(escape(_clean_ws(child.tail or "")))
+    text = "".join(inline_parts)
+    if nested:
+        return [f"{indent}<li>{text}", *nested, f"{indent}</li>"]
+    return [f"{indent}<li>{text}</li>"]
+
+
+def _block_lines(
+    node: ElementTree.Element, parent_tag: str | None, depth: int
+) -> list[str]:
+    """Строки HTML для блочного узла."""
+    tag = _tag_name(node)
     rend = node.get("rend")
-    text = _clean_ws(node.text or "")
-    tail = _clean_ws(node.tail or "")
 
-    content = escape(text) + _serialize_children(node, parent_tag=tag)
-
-    if tag == "doc" or tag == "main":
-        # Контейнеры — просто склеиваем содержимое.
-        return content + escape(tail)
+    if tag in ("doc", "main"):
+        lines: list[str] = []
+        for child in node:
+            lines.extend(_block_lines(child, tag, depth))
+        return lines
 
     if tag == "head":
         level = max(1, min(_heading_level(rend), 4))
-        return f"<h{level}>{content}</h{level}>" + escape(tail)
+        return [f"<h{level}>{_inline_html(node)}</h{level}>"]
 
     if tag == "p":
-        return f"<p>{content}</p>" + escape(tail)
-
-    if tag == "hi":
-        # Вложенные выделения.
-        wrapped = content
-        for open_tag, close_tag in _inline_tags_for_rend(rend):
-            wrapped = f"<{open_tag}>{wrapped}</{close_tag}>"
-        return wrapped + escape(tail)
-
-    if tag == "list":
-        list_tag = "ol" if (rend or "").startswith(("ol", "ord")) else "ul"
-        items = _serialize_children(node, parent_tag=tag)
-        return f"<{list_tag}>{items}</{list_tag}>" + escape(tail)
-
-    if tag == "item":
-        return f"<li>{content}</li>" + escape(tail)
+        return [f"<p>{_inline_html(node)}</p>"]
 
     if tag == "quote":
-        return f"<blockquote>{content}</blockquote>" + escape(tail)
+        return [f"<blockquote>{_inline_html(node)}</blockquote>"]
+
+    if tag == "list":
+        return _list_lines(node, depth)
+
+    if tag == "item":
+        return _item_lines(node, depth)
 
     if tag == "code":
-        # Инлайновый код внутри абзаца/заголовка — просто <code>;
-        # на верхнем уровне — блок <pre><code>.
-        if parent_tag in _INLINE_CONTEXT:
-            return f"<code>{content}</code>" + escape(tail)
-        return f"<pre><code>{content}</code></pre>" + escape(tail)
+        # Код на блочном уровне — отдельный блок.
+        return [f"<pre><code>{_inline_html(node)}</code></pre>"]
 
     if tag == "lb":
-        return "<br>" + escape(tail)
+        return ["<br>"]
 
-    if tag == "ref":
-        # Ссылки исключены на уровне trafilatura, но на всякий случай
-        # разворачиваем их в обычный текст без потери слов.
-        return content + escape(tail)
-
-    # Изображения, таблицы, медиа и прочие служебные теги игнорируем,
-    # но текст внутри них (если есть) сохраняем.
-    return content + escape(tail)
+    inner = _inline_html(node)
+    return [inner] if inner.strip() else []
 
 
 def _trafile_to_html(xml: str) -> str:
@@ -335,10 +410,16 @@ def _trafile_to_html(xml: str) -> str:
         except ElementTree.ParseError as exc:
             raise ExtractionError("Ошибка разбора результата извлечения.") from exc
 
-    html = _serialize_children(root, parent_tag="doc")
-    # Убираем пустые абзацы/блоки, которые могут остаться после чистки.
+    html = "\n".join(_block_lines(root, "doc", 0))
+    # Убираем пустые блоки и лишние пустые строки.
     html = re.sub(r"<(p|li|h[1-4]|blockquote|pre|ul|ol)>\s*</\1>", "", html)
+    html = re.sub(r"\n{3,}", "\n\n", html)
     return html.strip()
+
+
+def without_links(article_html: str) -> str:
+    """Вернуть HTML без гиперссылок (текст ссылок сохраняется)."""
+    return _ANCHOR_RE.sub(r"\1", article_html)
 
 
 # --------------------------------------------------------------------------- #
@@ -444,7 +525,7 @@ pre {
     overflow-x: auto;
 }
 pre code { background: none; padding: 0; }
-a { color: inherit; text-decoration: none; }
+a { color: #0969da; text-decoration: underline; text-underline-offset: 2px; }
 """
 
 
@@ -537,5 +618,5 @@ pre {
     overflow-x: auto;
 }
 pre code { background: none; padding: 0; }
-a { color: inherit; text-decoration: none; }
+a { color: #6cb6ff; text-decoration: underline; text-underline-offset: 2px; }
 """

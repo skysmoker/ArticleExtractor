@@ -1,26 +1,40 @@
 # Article Extractor
 
+<p align="center">
+  <img src="assets/app.png" alt="Article Extractor" width="96">
+</p>
+
 Лёгкое десктопное приложение для **чистого извлечения статей** из веб-ссылок.
-Вставляете URL — получаете очищенную публикацию без рекламы, баннеров, меню,
-изображений и ссылок в двух видах: **режим чтения** и **чистый HTML-код**,
-готовый для вставки в CMS или редактор.
+Вставляете URL — получаете очищенную публикацию без рекламы, баннеров, меню и
+изображений в двух видах: **режим чтения** и **чистый HTML-код**, готовый для
+вставки в CMS или редактор. Гиперссылки по умолчанию сохраняются — их можно
+отключить одним чекбоксом.
 
 Приложение написано на Python 3.12+ с интерфейсом на **PyQt6** в тёмной
 минималистичной теме. Ничего лишнего: мгновенный отклик, аккуратная типографика
 и понятные действия.
+
+> **Версия 1.1.0** · Автор: Иван Черкез (@SkySmoker) · Лицензия MIT
 
 ## Возможности
 
 - **Извлечение контента** через [`trafilatura`](https://trafilatura.readthedocs.io/)
   с двухступенчатым фолбэком: сначала строгий режим (`favor_precision`), а если
   текста меньше 200 символов — повтор с `favor_recall`.
-- **Полная очистка**: удаляются гиперссылки, изображения, видео/фреймы, скрипты,
-  стили, классы, реклама, навигация и комментарии.
+- **Полная очистка**: удаляются изображения, видео/фреймы, скрипты, стили,
+  классы, реклама, навигация и комментарии.
+- **Гиперссылки**: ссылки из тела статьи превращаются в чистые `<a href="…">`
+  (только `http(s)`, без трекер-параметров); чекбокс **«Сохранять ссылки»**
+  позволяет мгновенно получить версию без ссылок.
 - **Сохранение форматирования**: заголовки `<h1>`–`<h4>`, абзацы и `<br>`,
   полужирный / курсив / подчёркивание / моноширинный код, маркированные и
   нумерованные списки, цитаты `<blockquote>`.
+- **Читаемый HTML-вывод**: каждый блочный тег — с новой строки, пункты списков
+  с отступами по уровню вложенности.
+- **Умные кнопки**: «Извлечь» активна только при заполненном URL, «Вставить» —
+  только при пустом поле.
 - **Тёмный интерфейс** с системной типографикой (`Segoe UI` / `Inter`),
-  скруглёнными углами и без визуального шума.
+  скруглёнными углами и без визуального шума, иконка для панели задач.
 - **Асинхронная загрузка** в фоновом потоке (`QThread`) — окно не зависает.
 - **Экспорт**: копирование HTML и plain-text в буфер обмена, сохранение
   автономного `.html` со встроенными стилями чтения.
@@ -77,10 +91,11 @@ python main.py
 1. `httpx` скачивает страницу (таймаут 15 с, редиректы, браузерные заголовки
    `User-Agent` и `Accept-Language: ru-RU`).
 2. `trafilatura` извлекает структуру документа в XML (`include_formatting=True`,
-   без ссылок, изображений, таблиц и комментариев).
+   `include_links=True`, без изображений, таблиц и комментариев).
 3. `xml.etree.ElementTree` преобразует внутренние теги `trafilatura`
-   (`<head>`, `<p>`, `<hi rend="#b/#i/#u/#t">`, `<list>`, `<item>`, `<quote>`)
-   в стерильный семантический HTML без атрибутов.
+   (`<head>`, `<p>`, `<hi rend="#b/#i/#u/#t">`, `<list>`, `<item>`, `<quote>`,
+   `<ref target>`) в чистый семантический HTML: каждый блочный тег — с новой
+   строки, ссылки — в `<a href>` (только `http(s)`, без трекеров).
 4. Заголовок берётся из `trafilatura.extract_metadata(html).title` с фолбэком
    на первую строку текста.
 
@@ -93,7 +108,9 @@ python main.py
 
 ```bash
 pip install pyinstaller
-pyinstaller --noconfirm --onedir --windowed --name ArticleExtractor ^
+pyinstaller --noconfirm --onedir --windowed --noupx --name ArticleExtractor ^
+    --icon assets/app.ico --version-file version_info.txt ^
+    --add-data "assets;assets" ^
     --collect-data trafilatura --collect-data justext ^
     --collect-data htmldate --collect-data courlan main.py
 ```
@@ -107,6 +124,10 @@ pyinstaller --noconfirm --onedir --windowed --name ArticleExtractor ^
 > собранное приложение упадёт при первом же извлечении с ошибкой
 > `No option 'min_extracted_size' in section: 'DEFAULT'`.
 
+> `--noupx` отключает UPX-сжатие, а `--version-file` добавляет метаданные автора
+> и версии в свойства `.exe`. Это снижает риск ложных срабатываний SmartScreen и
+> антивирусов; полностью убрать предупреждения может только цифровая подпись.
+
 ### Почему не `--onefile`
 
 `--onefile` при каждом запуске распаковывает весь бандл во временную папку
@@ -118,8 +139,9 @@ pyinstaller --noconfirm --onedir --windowed --name ArticleExtractor ^
 Если всё же нужен один файл, можно указать папку распаковки рядом с exe:
 
 ```bash
-pyinstaller --noconfirm --onefile --windowed --name ArticleExtractor ^
-    --runtime-tmpdir . ^
+pyinstaller --noconfirm --onefile --windowed --noupx --name ArticleExtractor ^
+    --icon assets/app.ico --version-file version_info.txt ^
+    --runtime-tmpdir . --add-data "assets;assets" ^
     --collect-data trafilatura --collect-data justext ^
     --collect-data htmldate --collect-data courlan main.py
 ```
@@ -152,9 +174,12 @@ dist\ArticleExtractor\ArticleExtractor.exe --selftest-net https://httpbin.org/ht
 
 | Файл               | Назначение                                                         |
 |--------------------|--------------------------------------------------------------------|
-| `main.py`          | Точка входа, запуск приложения и применение тёмной темы (QSS).     |
+| `main.py`          | Точка входа, AppUserModelID, иконка, применение тёмной темы (QSS). |
 | `extractor.py`     | Загрузка страницы, извлечение `trafilatura`, XML → чистый HTML.    |
 | `ui.py`            | Главное окно, фоновый воркер, логика кнопок, вкладок, статус-бара. |
+| `appinfo.py`       | Версия, автор, копирайт и AppUserModelID (единый источник).        |
+| `assets/app.ico`   | Иконка приложения для окна и панели задач.                         |
+| `version_info.txt` | Метаданные версии для `.exe` (`--version-file` PyInstaller).       |
 | `bin/ArticleExtractor.exe` | Готовая однофайловая сборка для Windows (~52 МБ).           |
 | `requirements.txt` | Зафиксированные зависимости.                                       |
 
